@@ -18,11 +18,10 @@ Conversations between workers are mirrored to the orchestrator, which can step i
 
 ## Install
 
-You need omp; the plugin is developed and tested against 19.8.6. It is not on npm yet, so install it from a clone:
+You need omp; the plugin is developed and tested against 19.8.6.
 
 ```sh
-git clone https://github.com/dark1zinn/hivemind.git
-omp plugin link ./hivemind
+omp plugin install omp-hivemind
 ```
 
 Check it with `omp plugin list`. Workers load the plugin too, so it must be installed for your user rather than for a single project.
@@ -117,6 +116,7 @@ The dev shell provides Bun 1.5, git and tmux:
 direnv allow # or: nix develop
 bun install
 bun run verify # types, lint, format and tests
+omp plugin link . # use this checkout in omp
 ```
 
 ## License
