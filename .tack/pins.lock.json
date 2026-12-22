@@ -1,0 +1,24 @@
+{
+  "$declared": {
+    "bun": "github:Daste745/nix-bun",
+    "nixpkgs": "github:NixOS/nixpkgs/nixos-unstable"
+  },
+  "bun": {
+    "type": "github",
+    "owner": "Daste745",
+    "repo": "nix-bun",
+    "rev": "4d290c6d9c8a99b8e087c8716ee3c0c933a81f52",
+    "narHash": "sha256-rwhRXf3pvGb3DaUkCpX3I8lcS8EzcjTxXrx6CKSdLxg=",
+    "lastModified": 1797795819,
+    "public": true
+  },
+  "nixpkgs": {
+    "type": "github",
+    "owner": "NixOS",
+    "repo": "nixpkgs",
+    "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+    "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+    "lastModified": 1797460341,
+    "public": true
+  }
+}
