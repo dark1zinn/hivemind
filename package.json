@@ -1,0 +1,40 @@
+{
+  "name": "omp-hivemind",
+  "version": "0.1.0",
+  "description": "oh-my-pi plugin: /fleet turns one omp session into an orchestrator of omp workers across repositories",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dark1zinn/hivemind.git"
+  },
+  "keywords": [
+    "omp",
+    "oh-my-pi",
+    "omp-plugin",
+    "omp-extension",
+    "multi-repo",
+    "orchestration"
+  ],
+  "files": [
+    "src",
+    "LICENSE"
+  ],
+  "engines": {
+    "bun": ">=1.4.4"
+  },
+  "omp": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "bun test",
+    "verify": "bun check && bun lint && bun fmt --check && bun test",
+    "prepublishOnly": "bun run verify"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.8.6",
+    "@types/bun": "^1.5.0"
+  }
+}
