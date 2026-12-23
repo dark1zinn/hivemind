@@ -110,14 +110,7 @@ To share a fleet, run `/fleet git track` and commit `.omp/hivemind.json` and the
 
 ## Development
 
-The dev shell provides Bun 1.5, git and tmux:
-
-```sh
-direnv allow # or: nix develop
-bun install
-bun run verify # types, lint, format and tests
-omp plugin link . # use this checkout in omp
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the dev setup, commit conventions and release process.
 
 ## License
 
