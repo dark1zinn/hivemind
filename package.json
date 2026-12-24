@@ -1,6 +1,6 @@
 {
   "name": "omp-hivemind",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "oh-my-pi plugin: /fleet turns one omp session into an orchestrator of omp workers across repositories",
   "type": "module",
   "license": "Apache-2.0",
