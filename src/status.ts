@@ -1,9 +1,9 @@
-import type { LaunchMode, ObserveMode } from "./config.ts";
 import type {
   RosterEntry,
   ThreadSummary,
   WorkerStatus,
 } from "./hub/protocol.ts";
+import type { LaunchMode, ObserveMode } from "./preferences.ts";
 
 const PREVIEW = 100;
 const MAX_THREADS = 10;
@@ -28,8 +28,10 @@ export interface MemberState {
   path: string;
   exists: boolean;
   online: boolean;
-  starting: boolean;
-  agentId?: string;
+  /** A start or stop under way. */
+  changing?: "starting" | "stopping";
+  /** The session it has, or resumes when it starts. */
+  sessionId?: string;
   status?: WorkerStatus;
   git?: GitState;
   delegations: DelegationState[];
@@ -78,24 +80,45 @@ function age(ms: number): string {
   return minutes < 60 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
 }
 
-export function memberState(member: MemberState): string {
-  if (!member.exists) return "missing";
-  if (member.online) return member.status?.state ?? "idle";
-  return member.starting ? "starting" : "offline";
+export type WorkerState =
+  | "missing"
+  | "starting"
+  | "stopping"
+  | "running"
+  | "idle"
+  | "sleeping"
+  | "not started";
+
+/** `sleeping` workers are stopped and continue their session; `not started` ones have none yet. */
+export function memberState({
+  exists,
+  online,
+  changing,
+  sessionId,
+  status,
+}: MemberState): WorkerState {
+  if (!exists) return "missing";
+  if (changing) return changing;
+  if (online) return status?.state ?? "idle";
+  return sessionId ? "sleeping" : "not started";
+}
+
+/** Whether its omp process is up. */
+export function isAwake(state: WorkerState): boolean {
+  return state === "running" || state === "idle" || state === "stopping";
 }
 
 function memberLines(member: MemberState, now: number): string[] {
-  const { name, path, status, git, agentId, delegations } = member;
-  const parts = [
-    `${name} [${memberState(member)}] ${status?.model ?? "model ?"}`,
-  ];
+  const { name, path, status, git, sessionId, delegations } = member;
+  const parts = [`${name} [${memberState(member)}]`];
+  if (status?.model) parts.push(status.model);
   if (git) {
     parts.push(
       `git ${git.branch} ${git.dirty} dirty ↑${git.ahead} ↓${git.behind}`,
     );
   }
   parts.push(path);
-  if (agentId) parts.push(`agent ${agentId}`);
+  if (sessionId) parts.push(`session ${sessionId}`);
   return [
     `- ${parts.join(" · ")}`,
     ...delegations.map(({ id, task, startedAt, queued, lastActivity }) => {
@@ -138,7 +161,7 @@ export function fleetStatus({
 export function rosterText(roster: readonly RosterEntry[]): string {
   return roster
     .map(({ name, role, path, online, status }) => {
-      const state = online ? (status?.state ?? "online") : "offline";
+      const state = online ? (status?.state ?? "online") : "sleeping";
       const model = status?.model ? ` · ${status.model}` : "";
       return `- ${name} (${role}) [${state}]${model} · ${path}`;
     })

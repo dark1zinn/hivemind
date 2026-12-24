@@ -1,4 +1,4 @@
-import type { ObserveMode } from "../config.ts";
+import type { ObserveMode } from "../preferences.ts";
 import {
   type Draft,
   type Envelope,

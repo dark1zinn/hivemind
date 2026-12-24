@@ -115,12 +115,14 @@ beforeEach(async () => {
     fleet: "f",
     orchestrator: { name: "infra", root, pid: 1 },
     getConfig: () => cfg,
+    getObserve: () => "wake",
     host: {
       deliver: () => {},
       onReport: (env) => reports.push(env),
       onActivity: () => {},
       onRosterChanged: () => {},
       onOffline: () => {},
+      onQueued: () => {},
       onLog: () => {},
       onError: (err) => {
         throw err;

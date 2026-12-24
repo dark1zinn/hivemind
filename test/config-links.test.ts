@@ -193,6 +193,28 @@ test("loadConfig fills defaults and round-trips", () => {
   expect(loadConfig(infra)).toEqual(cfg);
 });
 
+test("a config from 0.1 only keeps the choices that differ from the old defaults", () => {
+  fs.mkdirSync(path.join(infra, ".omp"));
+  const old = {
+    version: 1,
+    launch: "inline",
+    placement: "window",
+    observe: "silent",
+    ompCommand: "omp",
+  };
+  fs.writeFileSync(configPath(infra), JSON.stringify(old));
+  expect(loadConfig(infra)?.overrides).toEqual({ observe: "silent" });
+});
+
+test("an override that equals the default is still an override", () => {
+  const cfg: FleetConfig = {
+    ...defaultConfig(),
+    overrides: { launch: "inline" },
+  };
+  saveConfig(infra, cfg);
+  expect(loadConfig(infra)?.overrides).toEqual({ launch: "inline" });
+});
+
 test("session ids are stable until dropped", () => {
   const first = sessionIdFor(infra, "api");
   expect(sessionIdFor(infra, "api")).toBe(first);

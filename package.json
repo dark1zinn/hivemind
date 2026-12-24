@@ -26,7 +26,56 @@
   "omp": {
     "extensions": [
       "./src/index.ts"
-    ]
+    ],
+    "settings": {
+      "workerList": {
+        "type": "enum",
+        "values": [
+          "full",
+          "compact",
+          "hidden"
+        ],
+        "default": "full",
+        "description": "Worker list above the input: one row per worker, a single line, or none"
+      },
+      "statusBadge": {
+        "type": "boolean",
+        "default": true,
+        "description": "Show how many workers are awake in the status bar"
+      },
+      "observe": {
+        "type": "enum",
+        "values": [
+          "wake",
+          "silent"
+        ],
+        "default": "wake",
+        "description": "When workers talk to each other: wake the orchestrator each time, or keep it for the next prompt"
+      },
+      "launch": {
+        "type": "enum",
+        "values": [
+          "inline",
+          "terminal"
+        ],
+        "default": "inline",
+        "description": "Run workers in the background, or each in its own terminal window"
+      },
+      "placement": {
+        "type": "enum",
+        "values": [
+          "window",
+          "pane"
+        ],
+        "default": "window",
+        "description": "Where workers open when launch is terminal"
+      },
+      "ompCommand": {
+        "type": "string",
+        "default": "omp",
+        "description": "Command that starts a worker"
+      }
+    }
   },
   "scripts": {
     "test": "bun test",
@@ -35,6 +84,7 @@
   },
   "devDependencies": {
     "@oh-my-pi/pi-coding-agent": "19.8.6",
+    "@oh-my-pi/pi-tui": "19.8.6",
     "@types/bun": "^1.5.0"
   }
 }

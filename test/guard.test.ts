@@ -19,7 +19,6 @@ const worker: Policy = {
   own: { root: web, name: "web" },
   protected: [{ root: api, owner: "api" }],
   fleetPids: new Set([4242]),
-  fleetAgentIds: new Set(),
 };
 
 describe("bash allowed", () => {

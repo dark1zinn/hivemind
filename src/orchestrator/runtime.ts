@@ -12,6 +12,7 @@ import {
   policyForOrchestrator,
   resolveMembers,
   saveConfig,
+  savedSession,
   sessionIdFor,
   socketPath,
 } from "../config.ts";
@@ -24,8 +25,13 @@ import {
   newId,
 } from "../hub/protocol.ts";
 import { Hub } from "../hub/server.ts";
-import { InlineWorker } from "../inline/mirror.ts";
+import { InlineWorker } from "../inline/worker.ts";
 import { ensureGitIgnores, ensureLinks } from "../links.ts";
+import {
+  DEFAULT_PREFERENCES,
+  loadPreferences,
+  type Preferences,
+} from "../preferences.ts";
 import {
   incomingBody,
   observedBody,
@@ -37,12 +43,15 @@ import {
   type DelegationState,
   firstLine,
   fleetStatus,
+  isAwake,
   type MemberState,
   memberState,
   parseGitStatus,
 } from "../status.ts";
+import { Transcript } from "../transcript.ts";
 import { type Card, envelopeCard, MESSAGE_TYPES } from "../ui/renderers.ts";
-import { widgetLines } from "../ui/widget.ts";
+import { showBadge } from "../ui/badge.ts";
+import { widgetLines, type WorkerView } from "../ui/widget.ts";
 import { launchTerminal } from "./launch.ts";
 
 const LOG_ENTRY = "hivemind:envelope";
@@ -54,6 +63,11 @@ const GIT_TIMEOUT_MS = 2_000;
 /** How long a terminal worker may stay away before its delegations count as lost. */
 const OFFLINE_GRACE_MS = 15_000;
 const STOP_TIMEOUT_MS = 10_000;
+/** After its report a worker still finishes its turn; only then is it really idle. */
+const SETTLE_MS = 20_000;
+const POLL_MS = 100;
+/** omp does not announce changes made in `/settings`. */
+const PREFERENCES_MS = 2_000;
 /** A session change that has not happened by then was called off. */
 const SESSION_CHANGE_MS = 10_000;
 
@@ -79,12 +93,18 @@ export class OrchestratorRuntime implements FleetMember {
   #pi: ExtensionAPI;
   #ctx: ExtensionContext;
   #cfg: FleetConfig;
+  #settings: Preferences = DEFAULT_PREFERENCES;
+  #settingsTimer: Timer | undefined;
   #renderTimer: Timer | undefined;
   #stopped = false;
   #sessionChangeUntil = 0;
   readonly #delegations = new Map<string, Delegation>();
   readonly #launching = new Map<string, Promise<void>>();
+  readonly #stopping = new Map<string, Promise<void>>();
   readonly #inline = new Map<string, InlineWorker>();
+  readonly #transcripts = new Map<string, Transcript>();
+  /** Called after every change the workers hub shows. */
+  onChange: (() => void) | undefined;
 
   constructor(
     pi: ExtensionAPI,
@@ -103,12 +123,14 @@ export class OrchestratorRuntime implements FleetMember {
       fleet: this.fleet,
       orchestrator: { name: this.name, root, pid: process.pid },
       getConfig: () => this.#cfg,
+      getObserve: () => this.preferences.observe,
       host: {
         deliver: (env, mode, wake) => this.#deliver(env, mode, wake),
         onReport: (env) => this.#onReport(env),
         onActivity: (name, id, line) => this.#onActivity(name, id, line),
         onRosterChanged: () => this.refresh(),
         onOffline: (name) => this.#onOffline(name),
+        onQueued: (name) => this.wake(name),
         onLog: (env) => this.#pi.appendEntry(LOG_ENTRY, env),
         onError: (err) =>
           this.#pi.logger.warn("hivemind hub", { error: String(err) }),
@@ -120,18 +142,17 @@ export class OrchestratorRuntime implements FleetMember {
     return this.#cfg;
   }
 
+  /** The user's settings with this fleet's own choices on top. */
+  get preferences(): Preferences {
+    return { ...this.#settings, ...this.#cfg.overrides };
+  }
+
   get members(): Member[] {
     return resolveMembers(this.root, this.#cfg);
   }
 
   get brief(): string {
-    return orchestratorBrief(
-      this.#cfg,
-      this.root,
-      this.name,
-      this.members,
-      this.#agentIds(),
-    );
+    return orchestratorBrief(this.#cfg, this.root, this.name, this.members);
   }
 
   /** Whether this session became the fleet's orchestrator; another live one keeps the role. */
@@ -143,25 +164,32 @@ export class OrchestratorRuntime implements FleetMember {
     // A fresh clone of a tracked fleet has no local exclude lines yet.
     ensureGitIgnores(this.root, this.#cfg);
     this.#restoreThreads();
-    this.refresh();
+    await this.reloadPreferences();
+    if (this.#ctx.mode === "tui") {
+      this.#settingsTimer = setInterval(
+        () => void this.reloadPreferences(),
+        PREFERENCES_MS,
+      ).unref();
+    }
     return true;
   }
 
+  async reloadPreferences(): Promise<void> {
+    this.#settings = await loadPreferences(this.root);
+    this.refresh();
+  }
+
   /** Rebinds to the session the user is in now. */
-  async attach(
+  attach(
     pi: ExtensionAPI,
     ctx: ExtensionContext,
     sessionChanged: boolean,
-  ): Promise<void> {
+  ): void {
     this.#pi = pi;
     this.#ctx = ctx;
     this.#sessionChangeUntil = 0;
-    if (sessionChanged) {
-      this.#restoreThreads();
-      await Promise.all(
-        [...this.#inline.values()].map((worker) => worker.attach()),
-      );
-    }
+    if (sessionChanged) this.#restoreThreads();
+    this.#rendered = "";
     this.refresh();
   }
 
@@ -174,6 +202,7 @@ export class OrchestratorRuntime implements FleetMember {
   async shutdown(): Promise<void> {
     this.#stopped = true;
     clearTimeout(this.#renderTimer);
+    clearInterval(this.#settingsTimer);
     await Promise.all(
       [...this.#inline.values()].map((worker) => worker.stop("shutdown")),
     );
@@ -201,18 +230,59 @@ export class OrchestratorRuntime implements FleetMember {
 
   /** Starts a worker and resolves once it is connected. */
   launch(name: string, options: LaunchOptions = {}): Promise<void> {
-    if (this.hub.memberInfo(name).online) return Promise.resolve();
     const running = this.#launching.get(name);
     if (running) return running;
-    const launch = this.#launch(this.requireMember(name), options).finally(
-      () => {
-        this.#launching.delete(name);
-        this.refresh();
-      },
-    );
+    const stopping = this.#stopping.get(name);
+    if (!stopping && this.hub.memberInfo(name).online) return Promise.resolve();
+    const start = async () => {
+      const member = this.requireMember(name);
+      await stopping;
+      await this.#launch(member, options);
+    };
+    const launch = start().finally(() => {
+      this.#launching.delete(name);
+      this.refresh();
+    });
     this.#launching.set(name, launch);
     this.refresh();
     return launch;
+  }
+
+  /** Starts a worker in the background; the user hears about a failure. */
+  wake(name: string): void {
+    this.launch(name).catch((err: Error) =>
+      this.#ctx.ui.notify(err.message, "error"),
+    );
+  }
+
+  /** Stops a worker that has nothing to do; its next launch continues the session. */
+  async sleep(name: string, force: boolean): Promise<void> {
+    this.requireMember(name);
+    const deadline = Date.now() + SETTLE_MS;
+    while (!force) {
+      const work = this.openWork(name);
+      if (!work) break;
+      // Without an open task it is only finishing its turn.
+      if (work.task || Date.now() > deadline)
+        throw new Error(
+          `not stopped, it is ${work.label}; let it finish, or pass force to stop it anyway`,
+        );
+      await Bun.sleep(POLL_MS);
+    }
+    await this.stopWorker(name);
+  }
+
+  /** What stopping the worker now would interrupt. */
+  openWork(name: string): { label: string; task: boolean } | undefined {
+    if (this.#launching.has(name)) return { label: "starting", task: true };
+    for (const [id, { worker }] of this.#delegations)
+      if (worker === name) return { label: `working on ${id}`, task: true };
+    const { status } = this.hub.memberInfo(name);
+    if (status?.delegation)
+      return { label: `working on ${status.delegation}`, task: true };
+    return status?.state === "running"
+      ? { label: "in the middle of a turn", task: false }
+      : undefined;
   }
 
   async #launch(member: Member, { preset }: LaunchOptions): Promise<void> {
@@ -227,7 +297,7 @@ export class OrchestratorRuntime implements FleetMember {
     });
     const session = ["--session-id", sessionIdFor(this.root, name)];
     const flags = [...session, ...(preset ? ["--preset", preset] : [])];
-    const { ompCommand, placement } = this.#cfg;
+    const { ompCommand, placement, launch } = this.preferences;
     const waiting = new AbortController();
     const connected = this.hub.waitOnline(
       name,
@@ -242,8 +312,9 @@ export class OrchestratorRuntime implements FleetMember {
       if (running) {
         // Its process is alive and only lost the hub; it reconnects by itself.
         await connected;
-      } else if (this.#cfg.launch === "inline") {
-        const worker = this.#newInlineWorker(member, env, flags);
+      } else if (launch === "inline") {
+        const argv = [ompCommand, "--mode", "rpc", ...flags];
+        const worker = this.#newInlineWorker(member, argv, env);
         await worker.start();
         const died = worker.exited.then(({ code, stderr }) => {
           throw new Error(
@@ -274,16 +345,16 @@ export class OrchestratorRuntime implements FleetMember {
 
   #newInlineWorker(
     member: Member,
+    argv: string[],
     env: Record<string, string>,
-    flags: string[],
   ): InlineWorker {
     const worker = new InlineWorker({
       member,
-      argv: [this.#cfg.ompCommand, "--mode", "rpc", ...flags],
+      argv,
       env,
       context: () => this.#ctx,
-      isSessionChanging: () => Date.now() < this.#sessionChangeUntil,
-      onChange: () => this.refresh(),
+      onMessage: (message) => this.transcript(member.name).add(message),
+      onDialog: () => this.refresh(),
     });
     this.#inline.set(member.name, worker);
     void worker.exited.then(({ code }) => {
@@ -293,47 +364,101 @@ export class OrchestratorRuntime implements FleetMember {
         member.name,
         `${member.name} exited (code ${code}) before reporting`,
       );
+      const expected =
+        this.#stopped ||
+        this.#stopping.has(member.name) ||
+        this.#launching.has(member.name);
+      if (!expected) {
+        this.#ctx.ui.notify(
+          `hivemind: ${member.name} exited unexpectedly (code ${code}). It continues its session the next time it is needed.`,
+          "warning",
+        );
+      }
       this.refresh();
     });
     return worker;
   }
 
-  async stopWorker(name: string): Promise<void> {
+  /** Stops a worker whatever it is doing. Its session stays, so it is asleep rather than gone. */
+  stopWorker(name: string): Promise<void> {
+    const running = this.#stopping.get(name);
+    if (running) return running;
+    const stop = this.#stop(name).finally(() => {
+      this.#stopping.delete(name);
+      this.refresh();
+    });
+    this.#stopping.set(name, stop);
+    this.refresh();
+    return stop;
+  }
+
+  async #stop(name: string): Promise<void> {
+    const { online, tmuxPane, status } = this.hub.memberInfo(name);
     const inline = this.#inline.get(name);
-    if (inline) {
-      await inline.stop("down");
-      return;
-    }
-    const { online, tmuxPane } = this.hub.memberInfo(name);
-    if (!online) return;
-    this.hub.shutdownWorker(name);
+    // Lets the worker switch back from a model that was meant for this task only.
+    if (status?.delegation) this.hub.cancel(name, status.delegation);
+    if (inline) await inline.stop("down");
+    else if (online) this.hub.shutdownWorker(name);
+    // The hub must have let go of it too, or its successor would be refused as a duplicate.
     const deadline = Date.now() + STOP_TIMEOUT_MS;
     while (this.hub.memberInfo(name).online && Date.now() < deadline)
-      await Bun.sleep(100);
+      await Bun.sleep(POLL_MS);
     if (this.hub.memberInfo(name).online && tmuxPane) {
       await this.#pi.exec("tmux", ["kill-pane", "-t", tmuxPane]);
     }
     this.#failDelegations(name, `${name} was stopped before reporting`);
   }
 
-  /** Brings a worker into view, or says where to find it. */
-  async focusWorker(name: string): Promise<string | undefined> {
-    this.requireMember(name);
-    const agentId = this.#inline.get(name)?.agentId;
-    if (agentId) {
-      return `${name} runs inline: open the Agent Hub and select agent ${agentId} to watch it and chat with it (transcript: history://${agentId}).`;
-    }
+  /** Sends what the user typed in the workers hub, waking the worker if needed. */
+  async prompt(name: string, message: string): Promise<void> {
+    await this.launch(name);
+    const inline = this.#inline.get(name);
+    if (!inline)
+      throw new Error(`${name} runs in its own terminal; type to it there`);
+    await inline.prompt(message);
+  }
+
+  /** Switches to a worker's own terminal. */
+  async focusTerminal(name: string): Promise<void> {
     const { tmuxPane } = this.hub.memberInfo(name);
     if (!tmuxPane)
-      return "focus is only supported for running inline and tmux workers";
+      throw new Error(`${name} has no tmux window; open it in the workers hub`);
     await this.#pi.exec("tmux", ["select-window", "-t", tmuxPane]);
     await this.#pi.exec("tmux", ["select-pane", "-t", tmuxPane]);
-    return undefined;
+  }
+
+  /** Whether a worker works in a terminal of its own right now. */
+  hasTerminal(name: string): boolean {
+    return this.hub.memberInfo(name).launch === "terminal";
+  }
+
+  transcript(name: string): Transcript {
+    let transcript = this.#transcripts.get(name);
+    if (!transcript) {
+      transcript = new Transcript();
+      this.#transcripts.set(name, transcript);
+    }
+    return transcript;
+  }
+
+  /** Fills a worker's transcript from its session file, which also exists while it sleeps. */
+  async loadTranscript(name: string): Promise<void> {
+    const id = this.#sessionId(name);
+    if (!id) return;
+    const { findSessionFiles, loadSessionMessagesReadOnly } = this.#pi.pi;
+    const [file] = await findSessionFiles(id);
+    if (file)
+      this.transcript(name).load(await loadSessionMessagesReadOnly(file));
+  }
+
+  #sessionId(name: string): string | undefined {
+    return this.hub.memberInfo(name).sessionId ?? savedSession(this.root, name);
   }
 
   /** Forgets a worker's session, so its next launch starts a new one. */
   forgetSession(name: string): void {
     dropSession(this.root, name);
+    this.transcript(name).clear();
   }
 
   // Messages
@@ -556,20 +681,13 @@ export class OrchestratorRuntime implements FleetMember {
 
   // Status
 
-  /** True when `wait` would block on nothing but workers' mirrors, which only end with the worker. */
-  hasNothingToWaitFor(ctx: ExtensionContext): boolean {
-    const running = ctx.getAsyncJobSnapshot()?.running ?? [];
-    const mirrors = new Set([...this.#inline.values()].map((w) => w.jobId));
-    return running.length > 0 && running.every(({ id }) => mirrors.has(id));
-  }
-
   describeFleet(): Promise<string> {
     return this.statusSnapshot();
   }
 
   /** Live state of every worker and conversation, for the model. */
   async statusSnapshot(): Promise<string> {
-    const { launch, observe } = this.#cfg;
+    const { launch, observe } = this.preferences;
     const members = await Promise.all(
       this.members.map(async (member): Promise<MemberState> => {
         const git = member.exists
@@ -623,18 +741,42 @@ export class OrchestratorRuntime implements FleetMember {
         lastActivity: progress.at(-1),
       });
     }
-    const starting = this.#launching.has(name);
-    const agentId = this.#inline.get(name)?.agentId;
+    const changing = this.#launching.has(name)
+      ? "starting"
+      : this.#stopping.has(name)
+        ? "stopping"
+        : undefined;
     return {
       name,
       path,
       exists,
       online,
-      starting,
-      agentId,
+      changing,
+      sessionId: this.#sessionId(name),
       status,
       delegations,
     };
+  }
+
+  /** Every worker as the list above the input and the workers hub show it. */
+  workerViews(): WorkerView[] {
+    return this.members.map((member) => {
+      const info = this.#memberState(member);
+      const active = info.delegations.find((d) => !d.queued);
+      return {
+        name: member.name,
+        path: member.path,
+        launch:
+          this.hub.memberInfo(member.name).launch ?? this.preferences.launch,
+        state: memberState(info),
+        needsAnswer: this.#inline.get(member.name)?.needsAnswer ?? false,
+        model: info.status?.model,
+        activity:
+          info.status?.state === "running" ? info.status.activity : undefined,
+        delegation: info.status?.delegation,
+        task: active && firstLine(active.task),
+      };
+    });
   }
 
   async #gitState(cwd: string) {
@@ -656,13 +798,6 @@ export class OrchestratorRuntime implements FleetMember {
     }
   }
 
-  #agentIds(): Map<string, string> {
-    const ids = new Map<string, string>();
-    for (const [name, { agentId }] of this.#inline)
-      if (agentId) ids.set(name, agentId);
-    return ids;
-  }
-
   /** Updates the policy's view of the fleet at once, and the widget at most every 300 ms. */
   refresh(): void {
     if (this.#stopped) return;
@@ -671,8 +806,8 @@ export class OrchestratorRuntime implements FleetMember {
         (m) => this.hub.memberInfo(m.name).pid,
       );
       state.policy.fleetPids = new Set(pids.filter((pid) => pid !== undefined));
-      state.policy.fleetAgentIds = new Set(this.#agentIds().values());
     }
+    this.onChange?.();
     this.#renderTimer ??= setTimeout(() => {
       this.#renderTimer = undefined;
       try {
@@ -683,30 +818,26 @@ export class OrchestratorRuntime implements FleetMember {
     }, RENDER_MS);
   }
 
+  #rendered = "";
+
   #render(): void {
     const { ui } = this.#ctx;
-    const members = this.members.map((member) => {
-      const info = this.#memberState(member);
-      const running = info.status?.state === "running";
-      return {
-        name: member.name,
-        launch: this.hub.memberInfo(member.name).launch ?? this.#cfg.launch,
-        state: memberState(info),
-        model: info.status?.model,
-        activity: running ? info.status?.activity : undefined,
-        delegation: info.status?.delegation,
-      };
+    const { workerList, observe, statusBadge } = this.preferences;
+    const workers = this.workerViews();
+    const lines = widgetLines(ui.theme, workerList, {
+      fleet: this.name,
+      observe,
+      workers,
     });
-    const online = members.filter(
-      (m) => m.state === "idle" || m.state === "running",
-    ).length;
-    ui.setWidget(
-      "hivemind",
-      widgetLines(ui.theme, this.name, this.#cfg.observe, members),
-      {
+    // The settings are polled, so most calls have nothing new to draw.
+    const rendered = lines.join("\n");
+    if (rendered !== this.#rendered) {
+      this.#rendered = rendered;
+      ui.setWidget("hivemind", lines.length > 0 ? lines : undefined, {
         placement: "aboveEditor",
-      },
-    );
-    ui.setStatus("hivemind", `⬡ ${this.name} ${online}/${members.length}`);
+      });
+    }
+    const awake = workers.filter((w) => isAwake(w.state)).length;
+    showBadge(this.#ctx, statusBadge ? `${awake}/${workers.length}` : "");
   }
 }

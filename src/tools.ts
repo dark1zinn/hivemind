@@ -63,9 +63,7 @@ export function registerSharedTools(pi: ExtensionAPI): void {
       approval: "read",
       run: async ({ to, question }) => {
         const { thread, queued } = await fleetMember().ask(to, question);
-        const when = queued
-          ? `${to} is offline and gets the question once it starts. `
-          : "";
+        const when = queued ? `${to} was asleep and is starting. ` : "";
         return `Asked ${to} (thread ${thread}). ${when}The answer arrives as a message; continue meanwhile.`;
       },
     },

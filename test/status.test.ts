@@ -38,7 +38,6 @@ const member = (name: string, over: Partial<MemberState>): MemberState => ({
   path: `/x/${name}`,
   exists: true,
   online: false,
-  starting: false,
   delegations: [],
   ...over,
 });
@@ -53,7 +52,7 @@ test("renders members, delegations, threads and pending change requests", () => 
     members: [
       member("api", {
         online: true,
-        agentId: "api",
+        sessionId: "s-1",
         status: { state: "running", model: "p/m · high", queued: 1 },
         git: { branch: "main", ahead: 1, behind: 0, dirty: 3 },
         delegations: [
@@ -68,7 +67,9 @@ test("renders members, delegations, threads and pending change requests", () => 
         ],
       }),
       member("web", { exists: false }),
-      member("audio", { starting: true }),
+      member("audio", { changing: "starting" }),
+      member("docs", { sessionId: "s-2" }),
+      member("site", {}),
     ],
     threads: [
       {
@@ -88,11 +89,13 @@ test("renders members, delegations, threads and pending change requests", () => 
   });
   expect(text.split("\n")).toEqual([
     '<hivemind-status fleet="infra" launch="inline" observe="wake">',
-    "- api [running] p/m · high · git main 3 dirty ↑1 ↓0 · /x/api · agent api",
+    "- api [running] · p/m · high · git main 3 dirty ↑1 ↓0 · /x/api · session s-1",
     "  active d-1 (2m): Add /health · last: edit",
     "  queued d-2: Later",
-    "- web [missing] model ? · /x/web",
-    "- audio [starting] model ? · /x/audio",
+    "- web [missing] · /x/web",
+    "- audio [starting] · /x/audio",
+    "- docs [sleeping] · /x/docs · session s-2",
+    "- site [not started] · /x/site",
     "Open threads:",
     "- t-1 web,infra (1 msgs, 5s ago): web change_request → api: add opus",
     "Pending change requests: t-1",

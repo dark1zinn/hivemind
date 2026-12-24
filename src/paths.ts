@@ -16,8 +16,6 @@ export interface Policy {
   linkDirRel?: string;
   /** Process ids of the other fleet members. */
   fleetPids: Set<number>;
-  /** Agent ids of inline worker mirrors (orchestrator only). */
-  fleetAgentIds: Set<string>;
 }
 
 export interface Classified {

@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { OrchestratorRuntime } from "./orchestrator/runtime.ts";
 import type { Policy } from "./paths.ts";
+import type { Badge } from "./ui/badge.ts";
 import type { WorkerRuntime } from "./worker/runtime.ts";
 
 /**
@@ -14,6 +15,10 @@ export interface HiveState {
   worker?: WorkerRuntime;
   /** Context of the main session, for work that outlives one event or command. */
   session?: ExtensionContext;
+  /** Resolves to `undefined` where the status bar cannot take a badge. */
+  badge?: Promise<Badge | undefined>;
+  /** Closes the workers hub; set while it is open. */
+  closeHub?: () => void;
 }
 
 const store = globalThis as { [key: symbol]: unknown };

@@ -3,15 +3,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type Policy, realpathNearest } from "./paths.ts";
+import {
+  DEFAULT_PREFERENCES,
+  type FleetPreferences,
+  LAUNCH_MODES,
+  OBSERVE_MODES,
+  PLACEMENTS,
+} from "./preferences.ts";
 
-export const LAUNCH_MODES = ["inline", "terminal"] as const;
-export const PLACEMENTS = ["window", "pane"] as const;
-export const OBSERVE_MODES = ["wake", "silent"] as const;
 export const GIT_MODES = ["exclude", "gitignore", "track"] as const;
 
-export type LaunchMode = (typeof LAUNCH_MODES)[number];
-export type Placement = (typeof PLACEMENTS)[number];
-export type ObserveMode = (typeof OBSERVE_MODES)[number];
 export type GitMode = (typeof GIT_MODES)[number];
 
 export interface MemberConfig {
@@ -26,14 +27,11 @@ export interface FleetConfig {
   version: 1;
   /** Relative to the orchestrator root. */
   linkDir: string;
-  launch: LaunchMode;
-  /** Where terminal-mode workers open. */
-  placement: Placement;
-  observe: ObserveMode;
-  ompCommand: string;
   git: GitMode;
   rules: string[];
   members: MemberConfig[];
+  /** What this fleet decides itself; the user's plugin settings decide the rest. */
+  overrides: Partial<FleetPreferences>;
 }
 
 /** `.omp/hivemind.state.json`: machine-local and disposable. */
@@ -59,13 +57,10 @@ export function defaultConfig(): FleetConfig {
   return {
     version: 1,
     linkDir: DEFAULT_LINK_DIR,
-    launch: "inline",
-    placement: "window",
-    observe: "wake",
-    ompCommand: "omp",
     git: "exclude",
     rules: [],
     members: [],
+    overrides: {},
   };
 }
 
@@ -94,31 +89,61 @@ export function normalizeLinkDir(input: string): string {
   return dir;
 }
 
+type Fields = Readonly<Record<string, unknown>>;
+
+function fields(raw: unknown, problem: string): Fields {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    throw new Error(problem);
+  return raw as Fields;
+}
+
+function text(src: Fields, key: string): string | undefined {
+  const value = src[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value)
+    throw new Error(`"${key}" must be a non-empty string`);
+  return value;
+}
+
+function choice<T extends string>(
+  src: Fields,
+  key: string,
+  allowed: readonly T[],
+): T | undefined {
+  const value = src[key];
+  if (value === undefined) return undefined;
+  const match = allowed.find((option) => option === value);
+  if (!match) throw new Error(`"${key}" must be one of ${allowed.join(", ")}`);
+  return match;
+}
+
+function parseOverrides(src: Fields): Partial<FleetPreferences> {
+  return {
+    launch: choice(src, "launch", LAUNCH_MODES),
+    placement: choice(src, "placement", PLACEMENTS),
+    observe: choice(src, "observe", OBSERVE_MODES),
+    ompCommand: text(src, "ompCommand"),
+  };
+}
+
+/** Drops what is unset, and with `defaults` also what equals them. */
+function chosen(
+  values: Partial<FleetPreferences>,
+  defaults?: FleetPreferences,
+): Partial<FleetPreferences> {
+  return Object.fromEntries(
+    Object.entries(values).filter(
+      ([key, value]) =>
+        value !== undefined &&
+        value !== defaults?.[key as keyof FleetPreferences],
+    ),
+  );
+}
+
 function parseConfig(raw: unknown): FleetConfig {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    throw new Error("expected an object");
-  }
-  const src = raw as Record<string, unknown>;
+  const src = fields(raw, "expected an object");
   if (src.version !== 1)
     throw new Error(`unsupported version ${JSON.stringify(src.version)}`);
-
-  const text = (key: string, fallback: string): string => {
-    const value = src[key] ?? fallback;
-    if (typeof value !== "string" || !value)
-      throw new Error(`"${key}" must be a non-empty string`);
-    return value;
-  };
-  const choice = <T extends string>(
-    key: string,
-    allowed: readonly T[],
-    fallback: T,
-  ): T => {
-    const value = src[key] ?? fallback;
-    const match = allowed.find((option) => option === value);
-    if (!match)
-      throw new Error(`"${key}" must be one of ${allowed.join(", ")}`);
-    return match;
-  };
   const strings = (value: unknown, label: string): string[] => {
     if (value === undefined) return [];
     if (
@@ -152,14 +177,19 @@ function parseConfig(raw: unknown): FleetConfig {
   const defaults = defaultConfig();
   return {
     version: 1,
-    linkDir: normalizeLinkDir(text("linkDir", defaults.linkDir)),
-    launch: choice("launch", LAUNCH_MODES, defaults.launch),
-    placement: choice("placement", PLACEMENTS, defaults.placement),
-    observe: choice("observe", OBSERVE_MODES, defaults.observe),
-    ompCommand: text("ompCommand", defaults.ompCommand),
-    git: choice("git", GIT_MODES, defaults.git),
+    linkDir: normalizeLinkDir(text(src, "linkDir") ?? defaults.linkDir),
+    git: choice(src, "git", GIT_MODES) ?? defaults.git,
     rules: strings(src.rules, "rules"),
     members,
+    overrides: {
+      // 0.1 kept these at the top level and always wrote all of them, so a default there says nothing.
+      ...chosen(parseOverrides(src), DEFAULT_PREFERENCES),
+      ...chosen(
+        parseOverrides(
+          fields(src.overrides ?? {}, '"overrides" must be an object'),
+        ),
+      ),
+    },
   };
 }
 
@@ -212,6 +242,11 @@ function loadState(root: string): FleetState {
     // Disposable: unreadable state only means workers start new sessions.
   }
   return { version: 1, sessions };
+}
+
+/** Session a member's worker resumes; `undefined` before its first launch. */
+export function savedSession(root: string, name: string): string | undefined {
+  return loadState(root).sessions[name];
 }
 
 /** Stable session id of a member's worker, minted on first use. */
@@ -291,7 +326,6 @@ export function policyForOrchestrator(root: string, cfg: FleetConfig): Policy {
     ],
     linkDirRel: cfg.linkDir,
     fleetPids: new Set(),
-    fleetAgentIds: new Set(),
   };
 }
 
@@ -313,6 +347,5 @@ export function policyForWorker(
         .map((m) => ({ root: m.path, owner: m.name })),
     ],
     fleetPids: new Set(),
-    fleetAgentIds: new Set(),
   };
 }

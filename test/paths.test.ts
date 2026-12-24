@@ -49,7 +49,6 @@ test("the innermost of nested roots owns a path", () => {
       { root: "/x/api/vendor/web", owner: "web" },
     ],
     fleetPids: new Set(),
-    fleetAgentIds: new Set(),
   };
   expect(classify("/x/main.tf", policy)).toEqual({ kind: "own" });
   expect(classify("/x/api/a.ts", policy)).toEqual({

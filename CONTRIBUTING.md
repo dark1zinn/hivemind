@@ -38,21 +38,23 @@ omp now loads the plugin from your checkout. Restart omp to pick up later change
 
 ## Code layout
 
-| Path                | Contents                                                             |
-| ------------------- | -------------------------------------------------------------------- |
-| `src/index.ts`      | Entry point: registers the tools, the command and the event handlers |
-| `src/command.ts`    | The `/fleet` command                                                 |
-| `src/config.ts`     | `.omp/hivemind.json` and the local state file                        |
-| `src/guard/`        | Blocks writes to other repositories                                  |
-| `src/hub/`          | Messages between sessions over a unix socket                         |
-| `src/orchestrator/` | The orchestrator session: starting workers, delegating, its tools    |
-| `src/worker/`       | The worker session: its task queue, reports and tools                |
-| `src/inline/`       | Workers that run in the background                                   |
-| `src/ui/`           | Status widget and message cards                                      |
+| Path                 | Contents                                                             |
+| -------------------- | -------------------------------------------------------------------- |
+| `src/index.ts`       | Entry point: registers the tools, the command and the event handlers |
+| `src/command.ts`     | The `/fleet` command                                                 |
+| `src/config.ts`      | `.omp/hivemind.json` and the local state file                        |
+| `src/guard/`         | Blocks writes to other repositories                                  |
+| `src/hub/`           | Messages between sessions over a unix socket                         |
+| `src/orchestrator/`  | The orchestrator session: starting workers, delegating, its tools    |
+| `src/worker/`        | The worker session: its task queue, reports and tools                |
+| `src/inline/`        | Workers that run in the background                                   |
+| `src/preferences.ts` | The settings that omp shows under `/settings`                        |
+| `src/ui/`            | Worker list, status badge, workers hub and message cards             |
 
-Two rules keep the code testable and safe:
+Three rules keep the code testable and safe:
 
-- **Import omp for its types only** (`import type`). At run time, use the API that omp passes to the plugin. This lets the tests run without omp. The only exceptions are the dynamic imports in `src/models.ts`.
+- **Import omp for its types only** (`import type`). At run time, use the API that omp passes to the plugin. This lets the tests run without omp. The only exceptions are the dynamic imports in `src/models.ts`, `src/preferences.ts` and `src/ui/badge.ts`, and `src/ui/workers-hub.tsx`, which is itself loaded on use.
+- **Keep the settings in sync.** `omp.settings` in `package.json` draws the page and `src/preferences.ts` reads the values; a test compares the two.
 - **Add a test for every change to `src/guard/`.** Cover what must be blocked and what must still be allowed.
 
 ## Commits

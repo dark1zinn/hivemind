@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { type FleetConfig, resolveMembers } from "../config.ts";
+import type { ObserveMode } from "../preferences.ts";
 import {
   type DelegateFrame,
   type Draft,
@@ -35,6 +36,8 @@ export interface HubHost {
   onActivity(name: string, delegation: string | undefined, text: string): void;
   onRosterChanged(): void;
   onOffline(name: string): void;
+  /** A message addressed to this member waits because its worker is not running. */
+  onQueued(name: string): void;
   onLog(env: Envelope): void;
   onError(error: unknown): void;
 }
@@ -44,6 +47,7 @@ export interface HubOptions {
   fleet: string;
   orchestrator: { name: string; root: string; pid: number };
   getConfig(): FleetConfig;
+  getObserve(): ObserveMode;
   host: HubHost;
 }
 
@@ -52,6 +56,7 @@ export interface MemberInfo {
   pid?: number;
   tmuxPane?: string;
   launch?: LaunchKind;
+  sessionId?: string;
   status?: WorkerStatus;
 }
 
@@ -212,8 +217,9 @@ export class Hub {
   memberInfo(name: string): MemberInfo {
     const peer = this.#peers.get(name);
     if (!peer) return { online: false };
-    const { pid, tmuxPane, launch } = peer.hello;
-    return { online: true, pid, tmuxPane, launch, status: peer.status };
+    const { pid, tmuxPane, launch, sessionId } = peer.hello;
+    const { status } = peer;
+    return { online: true, pid, tmuxPane, launch, sessionId, status };
   }
 
   roster(): RosterEntry[] {
@@ -401,13 +407,12 @@ export class Hub {
     draft: Draft,
     sender: string,
   ): (Routed & { ok: false }) | (Routed & { ok: true; queued: boolean }) {
-    const { orchestrator, getConfig, host } = this.#options;
-    const cfg = getConfig();
+    const { orchestrator, getConfig, getObserve, host } = this.#options;
     const routed = route(draft, sender, {
       orchestrator: orchestrator.name,
-      members: new Set(cfg.members.map((m) => m.name)),
+      members: new Set(getConfig().members.map((m) => m.name)),
       threads: this.#threads,
-      observe: cfg.observe,
+      observe: getObserve(),
     });
     if (!routed.ok) return routed;
     const { env, observe } = routed;
@@ -428,6 +433,9 @@ export class Hub {
     if (env.kind === "report") host.onReport(env);
     else if (workers.length < env.to.length) host.deliver(env, "message", true);
     else if (observe) host.deliver(env, "observe", observe.wake);
+    // News for everyone can wait until a worker has a reason to run.
+    if (!draft.to?.includes("all"))
+      for (const name of offline) host.onQueued(name);
     return { ...routed, queued: offline.length > 0 };
   }
 

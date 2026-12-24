@@ -9,6 +9,8 @@ import type { OrchestratorRuntime } from "./runtime.ts";
 export const ORCHESTRATOR_TOOLS = [
   ...SHARED_TOOLS,
   "hive_delegate",
+  "hive_wake",
+  "hive_sleep",
   "hive_send",
   "hive_rules",
   "hive_model",
@@ -81,6 +83,48 @@ export function registerOrchestratorTools(pi: ExtensionAPI): void {
     },
   );
 
+  const workers = z.array(z.string()).min(1).describe("Fleet member names");
+
+  registerHiveTool(pi, z.object({ workers }), {
+    name: "hive_wake",
+    label: "Hive wake",
+    description:
+      "Start sleeping workers ahead of time; each continues its session. Rarely needed: delegating to or messaging a worker starts it by itself.",
+    approval: "exec",
+    run: async ({ workers: names }) => {
+      const rt = orchestrator();
+      return perWorker(rt, names, async (name) => {
+        await rt.launch(name);
+        return "awake";
+      });
+    },
+  });
+
+  registerHiveTool(
+    pi,
+    z.object({
+      workers,
+      force: z
+        .boolean()
+        .describe("Also stop workers that are in the middle of something")
+        .optional(),
+    }),
+    {
+      name: "hive_sleep",
+      label: "Hive sleep",
+      description:
+        "Stop workers that have nothing left to do. A sleeping worker uses no resources and keeps its session, so it continues where it was the next time it is needed.",
+      approval: "exec",
+      run: async ({ workers: names, force = false }) => {
+        const rt = orchestrator();
+        return perWorker(rt, names, async (name) => {
+          await rt.sleep(name, force);
+          return "sleeping";
+        });
+      },
+    },
+  );
+
   registerHiveTool(
     pi,
     z.object({
@@ -102,9 +146,11 @@ export function registerOrchestratorTools(pi: ExtensionAPI): void {
           thread,
           body,
         });
-        const later = queued
-          ? " Offline workers receive it once they start."
-          : "";
+        const later = !queued
+          ? ""
+          : to === "all"
+            ? " Sleeping workers receive it when they next start."
+            : " Sleeping recipients are starting and receive it then.";
         return `Sent to ${env.to.join(", ")} (thread ${env.thread}).${later}`;
       },
     },
@@ -228,6 +274,24 @@ export function registerOrchestratorTools(pi: ExtensionAPI): void {
       },
     },
   );
+}
+
+/** Runs `act` for every named worker; one result line each. Fails when it worked for none. */
+async function perWorker(
+  rt: OrchestratorRuntime,
+  names: readonly string[],
+  act: (name: string) => Promise<string>,
+): Promise<string> {
+  const targets = [...new Set(names.flatMap((name) => recipients(rt, name)))];
+  const results = await Promise.allSettled(targets.map(act));
+  const lines = results.map((result, i) =>
+    result.status === "fulfilled"
+      ? `${targets[i]}: ${result.value}`
+      : `${targets[i]}: ${(result.reason as Error).message}`,
+  );
+  if (results.every((result) => result.status === "rejected"))
+    throw new Error(lines.join("\n"));
+  return lines.join("\n");
 }
 
 /** Switches the models of one or all workers; one result line each. */

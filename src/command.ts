@@ -6,10 +6,8 @@ import {
   type FleetConfig,
   GIT_MODES,
   type GitMode,
-  LAUNCH_MODES,
   loadConfig,
   normalizeLinkDir,
-  OBSERVE_MODES,
   saveConfig,
 } from "./config.ts";
 import { hiveEnv } from "./env.ts";
@@ -22,12 +20,23 @@ import {
   removeMember,
 } from "./links.ts";
 import { presetNames, THINKING_LEVELS } from "./models.ts";
+import { openHub } from "./open-hub.ts";
 import type { OrchestratorRuntime } from "./orchestrator/runtime.ts";
 import { switchModels } from "./orchestrator/tools.ts";
+import {
+  DEFAULT_PREFERENCES,
+  type FleetPreferences,
+  LAUNCH_MODES,
+  LIST_VIEWS,
+  OBSERVE_MODES,
+  savePreference,
+} from "./preferences.ts";
 import { becomeOrchestrator } from "./session.ts";
 import { state } from "./state.ts";
 
 const KEEP = "keep";
+/** Drops the fleet's own choice, so that the plugin settings decide again. */
+const DEFAULT = "default";
 
 const GIT_CHOICES: { mode: GitMode; label: string; description: string }[] = [
   {
@@ -51,15 +60,18 @@ const GIT_CHOICES: { mode: GitMode; label: string; description: string }[] = [
 const SUBCOMMANDS: Record<string, string> = {
   add: "Link a repository: add <path> [name]",
   remove: "Unlink a repository",
+  hub: "Open the workers hub (Alt+H)",
   up: "Start workers: up [--fresh] [--preset <name>] [names…]",
-  down: "Stop workers",
+  down: "Stop workers; they continue their session next time",
   status: "Show every worker",
-  focus: "Show or locate a worker's session",
+  focus: "Go to a worker's terminal window",
   model:
     "Switch a worker's model: model <name|all> [<spec>|preset:<name>|default] [thinking]",
   dir: "Move the symlink directory",
-  observe: "How worker conversations reach the orchestrator: wake or silent",
-  launch: "Where workers run: inline or terminal",
+  list: "Worker list above the input: full, compact or hidden",
+  observe:
+    "How worker conversations reach this fleet's orchestrator: wake, silent or default",
+  launch: "Where this fleet's workers run: inline, terminal or default",
   git: "Git handling of config and symlinks: exclude, gitignore or track",
 };
 
@@ -217,7 +229,7 @@ async function up(call: Invocation): Promise<void> {
       ctx.ui.notify(err.message, "error"),
     );
   }
-  ctx.ui.notify(`Starting ${targets.join(", ")} (${rt.cfg.launch})`);
+  ctx.ui.notify(`Starting ${targets.join(", ")} (${rt.preferences.launch})`);
 }
 
 async function down(call: Invocation): Promise<void> {
@@ -243,8 +255,12 @@ async function status(call: Invocation): Promise<void> {
 async function focus(call: Invocation): Promise<void> {
   const rt = await requireRuntime(call);
   const name = await pickMember(call, rt);
-  const hint = name && (await rt.focusWorker(name));
-  if (hint) call.ctx.ui.notify(hint);
+  if (name) await rt.focusTerminal(name);
+}
+
+async function hub(call: Invocation): Promise<void> {
+  await requireRuntime(call);
+  await openHub(call.ctx);
 }
 
 async function pickModel({ pi, ctx }: Invocation): Promise<string | undefined> {
@@ -316,22 +332,51 @@ async function pickSetting<T extends string>(
   return value === undefined ? undefined : oneOf(value, values);
 }
 
+/** Lets this fleet differ from the plugin settings, or follow them again. */
+function override<Key extends keyof FleetPreferences>(
+  rt: OrchestratorRuntime,
+  key: Key,
+  value: FleetPreferences[Key] | typeof DEFAULT,
+): void {
+  const { [key]: _, ...overrides } = rt.cfg.overrides;
+  rt.updateConfig({
+    ...rt.cfg,
+    overrides: value === DEFAULT ? overrides : { ...overrides, [key]: value },
+  });
+}
+
 async function observe(call: Invocation): Promise<void> {
   const rt = await requireRuntime(call);
-  const value = await pickSetting(call, "Worker conversations", OBSERVE_MODES);
+  const values = [...OBSERVE_MODES, DEFAULT] as const;
+  const value = await pickSetting(call, "Worker conversations", values);
   if (!value) return;
-  rt.updateConfig({ ...rt.cfg, observe: value });
-  call.ctx.ui.notify(`Worker conversations: ${value}`);
+  override(rt, "observe", value);
+  call.ctx.ui.notify(
+    `Worker conversations in this fleet: ${rt.preferences.observe}`,
+  );
 }
 
 async function launch(call: Invocation): Promise<void> {
   const rt = await requireRuntime(call);
-  const value = await pickSetting(call, "Where workers run", LAUNCH_MODES);
+  const values = [...LAUNCH_MODES, DEFAULT] as const;
+  const value = await pickSetting(call, "Where workers run", values);
   if (!value) return;
-  rt.updateConfig({ ...rt.cfg, launch: value });
+  override(rt, "launch", value);
   call.ctx.ui.notify(
-    `Launch mode: ${value}. Applies to the next launch; /fleet down then /fleet up to switch running workers.`,
+    `Launch mode of this fleet: ${rt.preferences.launch}. Applies the next time a worker starts.`,
   );
+}
+
+async function list(call: Invocation): Promise<void> {
+  const rt = await requireRuntime(call);
+  const value = await pickSetting(
+    call,
+    "Worker list above the input",
+    LIST_VIEWS,
+  );
+  if (!value) return;
+  await savePreference(rt.root, "workerList", value);
+  await rt.reloadPreferences();
 }
 
 async function git(call: Invocation): Promise<void> {
@@ -349,12 +394,14 @@ async function git(call: Invocation): Promise<void> {
 const HANDLERS: Record<string, (call: Invocation) => Promise<void>> = {
   add,
   remove,
+  hub,
   up,
   down,
   status,
   focus,
   model,
   dir,
+  list,
   observe,
   launch,
   git,
@@ -369,14 +416,24 @@ async function menu(call: Invocation): Promise<void> {
     ["Add repository…", "add"],
   ];
   if (cfg) {
+    const {
+      launch: mode,
+      observe: watching,
+      workerList,
+    } = state.orchestrator?.preferences ?? {
+      ...DEFAULT_PREFERENCES,
+      ...cfg.overrides,
+    };
     entries.push(
-      ["Launch workers", "up"],
-      ["Stop workers", "down"],
-      ["Focus worker…", "focus"],
+      ["Workers hub (Alt+H)", "hub"],
+      ["Start all workers", "up"],
+      ["Stop all workers", "down"],
+      ["Go to a worker's terminal…", "focus"],
       ["Change worker model…", "model"],
       ["Remove repository…", "remove"],
-      [`Launch mode: ${cfg.launch}`, "launch"],
-      [`Observation: ${cfg.observe}`, "observe"],
+      [`Worker list: ${workerList}`, "list"],
+      [`Launch mode: ${mode}`, "launch"],
+      [`Observation: ${watching}`, "observe"],
       [`Git handling: ${cfg.git}`, "git"],
       ["Symlink directory…", "dir"],
       ["Status", "status"],
@@ -408,8 +465,9 @@ function complete(prefix: string) {
     down: members,
     focus: members,
     model: ["all", ...members],
-    observe: OBSERVE_MODES,
-    launch: LAUNCH_MODES,
+    list: LIST_VIEWS,
+    observe: [...OBSERVE_MODES, DEFAULT],
+    launch: [...LAUNCH_MODES, DEFAULT],
     git: GIT_MODES,
   };
   const partial = rest[0] ?? "";

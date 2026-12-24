@@ -1,10 +1,12 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { withBrief } from "./brief.ts";
 import { registerFleetCommand } from "./command.ts";
+import { hiveEnv } from "./env.ts";
 import { guardToolCall } from "./guard/index.ts";
 import { registerOrchestratorTools } from "./orchestrator/tools.ts";
 import { readOnlyNotice } from "./prompts.ts";
 import { bindSession } from "./session.ts";
+import { openHub } from "./open-hub.ts";
 import { state } from "./state.ts";
 import { registerSharedTools } from "./tools.ts";
 import { registerRenderers } from "./ui/renderers.ts";
@@ -26,6 +28,12 @@ export default function hivemind(pi: ExtensionAPI): void {
   registerOrchestratorTools(pi);
   registerWorkerTools(pi);
   registerFleetCommand(pi);
+  if (!hiveEnv) {
+    pi.registerShortcut("alt+h", {
+      description: "Open the hivemind workers hub",
+      handler: openHub,
+    });
+  }
 
   const bind = async (_event: unknown, ctx: ExtensionContext) => {
     if (ctx.agent.kind === "main") await bindSession(pi, ctx);
@@ -40,22 +48,9 @@ export default function hivemind(pi: ExtensionAPI): void {
   pi.on("session_branch", bind);
 
   // Subagents run in this process and fall under the same policy.
-  pi.on("tool_call", (event, ctx) => {
-    if (
-      event.toolName === "wait" &&
-      ctx.agent.kind === "main" &&
-      state.orchestrator?.hasNothingToWaitFor(ctx)
-    ) {
-      return {
-        block: true,
-        reason:
-          "hivemind: no delegation is running, only idle workers. Answers and reports arrive as messages: end your turn instead of waiting.",
-      };
-    }
-    return state.policy
-      ? guardToolCall(event, ctx.cwd, state.policy)
-      : undefined;
-  });
+  pi.on("tool_call", (event, ctx) =>
+    state.policy ? guardToolCall(event, ctx.cwd, state.policy) : undefined,
+  );
 
   pi.on("context", ({ messages }, ctx) => {
     const content = briefFor(ctx);

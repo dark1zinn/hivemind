@@ -83,7 +83,7 @@ export async function bindSession(
   sessionId = ctx.sessionManager.getSessionId();
   try {
     if (state.orchestrator) {
-      await state.orchestrator.attach(pi, ctx, previous !== sessionId);
+      state.orchestrator.attach(pi, ctx, previous !== sessionId);
       await activate(pi, ORCHESTRATOR_TOOLS);
     } else if (state.worker) {
       state.worker.attach(pi, ctx);

@@ -79,11 +79,22 @@ let turn: Promise<unknown> = Promise.resolve();
 export class UiBridge {
   readonly #worker: string;
   readonly #context: () => ExtensionContext;
+  readonly #onChange: () => void;
   readonly #open = new Map<string, AbortController>();
 
-  constructor(worker: string, context: () => ExtensionContext) {
+  constructor(
+    worker: string,
+    context: () => ExtensionContext,
+    onChange: () => void,
+  ) {
     this.#worker = worker;
     this.#context = context;
+    this.#onChange = onChange;
+  }
+
+  /** Whether a dialog is open or queued. */
+  get waiting(): boolean {
+    return this.#open.size > 0;
   }
 
   handle(request: UiRequest, proc: RpcWorkerProcess): void {
@@ -102,6 +113,7 @@ export class UiBridge {
     if (!dialog) return;
     const abort = new AbortController();
     this.#open.set(request.id, abort);
+    this.#onChange();
     turn = turn.then(async () => {
       let answer = CANCELLED;
       try {
@@ -112,6 +124,7 @@ export class UiBridge {
         // A dialog that cannot be shown counts as dismissed; the worker must not hang on it.
       }
       this.#open.delete(request.id);
+      this.#onChange();
       proc.respondUi(request.id, answer);
     });
   }

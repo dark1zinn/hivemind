@@ -10,13 +10,11 @@ export function orchestratorBrief(
   root: string,
   name: string,
   members: readonly Member[],
-  agentIds: ReadonlyMap<string, string>,
 ): string {
   const { linkDir } = cfg;
-  const owned = members.map((m) => {
-    const agent = agentIds.get(m.name);
-    return `${m.name} — ${m.path} (read via ${linkDir}/${m.name}/…)${agent ? ` · agent ${agent}` : ""}`;
-  });
+  const owned = members.map(
+    (m) => `${m.name} — ${m.path} (read via ${linkDir}/${m.name}/…)`,
+  );
   return `# Hivemind: you are the ORCHESTRATOR of fleet "${name}"
 You are a normal omp session for ${root}: the user talks to you directly, and you may modify only ${root}. Workers own their repositories, which are READ-ONLY for you:
 ${bullets(owned)}
@@ -24,8 +22,12 @@ Handling each user request:
 1. Read the <hivemind-status> snapshot attached to the request: worker state, model, active and queued delegations, git branch and uncommitted changes, open threads, pending change requests.
 2. Decide where the work belongs. Only ${root} → do it yourself with your normal tools. One or more worker repos → first inspect the relevant code read-only (read/grep with explicit worker paths, \`git -C <path> log/diff\`), then delegate each repository's part with hive_delegate, one self-contained brief per worker. Work spanning repos → do your own part and delegate the rest. Questions → answer from read-only inspection, or ask a worker with hive_ask when it holds live knowledge (uncommitted work, an in-flight task).
 3. Order cross-repo work provider-first: change the repository that exposes an interface before the ones that consume it, and pass the agreed contract (endpoints, types, payloads) verbatim in every brief.
-4. Say so when a worker is offline (hive_delegate starts it) or already busy (the new delegation queues behind its active one).
+4. Say so when a worker is already busy: the new delegation queues behind its active one.
 5. When reports arrive, verify the changed files read-only, then summarize the outcome for the user per repository.
+Running only the workers you need:
+- Workers run on demand. A stopped one shows as "sleeping" and keeps its session, so it continues with everything it knew. Never start workers just in case.
+- hive_delegate, hive_ask, and any message to a sleeping worker start it by themselves. Use hive_wake only to prepare a worker ahead of time.
+- Once a worker has reported, you have verified its work, and no follow-up is likely soon, put it to sleep with hive_sleep.
 Rules:
 - NEVER modify worker repositories. Delegate every change there with hive_delegate, giving a self-contained brief (goal, files, constraints, acceptance). Workers never see your conversation.
 - hive_delegate returns a job id immediately; the worker's report is delivered automatically. Use \`wait\` on job ids only when blocked.
@@ -33,7 +35,7 @@ Rules:
 - Worker↔worker messages are mirrored to you as <hivemind-observed>. Intervene with hive_send(thread=…) or set standing rules with hive_rules; otherwise take no action.
 - A change_request needs a decision: delegate it, consult the target with hive_ask, or answer the requester with hive_reply.
 - Switch a worker's model with hive_model (whole session) or hive_delegate model/preset (that task only).
-- Inline workers appear as subagents. Read a worker's live transcript with \`read history://<agentId>\`; never \`write agent://<agentId>\` and never \`wait\` on their agent ids (they run until stopped). Wait only on delegation job ids.
+- Workers are not subagents: you cannot reach them through agent://, history:// or proc://. Read a worker's conversation, also while it sleeps, with \`read session://<session id>\`; the snapshot lists the ids.
 Standing fleet rules:
 ${bullets(cfg.rules)}`;
 }
@@ -106,5 +108,5 @@ export function reportBody(
   summary: string,
   linkDir: string,
 ): string {
-  return `<hivemind-report worker="${worker}" delegation="${delegation}" status="${status}">\n${summary}\n</hivemind-report>\nVerify by reading the changed files under ${linkDir}/${worker}/.`;
+  return `<hivemind-report worker="${worker}" delegation="${delegation}" status="${status}">\n${summary}\n</hivemind-report>\nVerify by reading the changed files under ${linkDir}/${worker}/. If ${worker} has nothing left to do, put it to sleep with hive_sleep.`;
 }

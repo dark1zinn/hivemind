@@ -15,6 +15,7 @@ let hub: Hub;
 let seen: { env: Envelope; mode: string; wake: boolean }[];
 let reports: Envelope[];
 let offline: string[];
+let woken: string[];
 const open: { close(): void }[] = [];
 
 const cfg: FleetConfig = {
@@ -33,6 +34,7 @@ function newHub(): Hub {
     onActivity: () => {},
     onRosterChanged: () => {},
     onOffline: (name) => offline.push(name),
+    onQueued: (name) => woken.push(name),
     onLog: () => {},
     onError: (err) => {
       throw err;
@@ -43,6 +45,7 @@ function newHub(): Hub {
     fleet: "f",
     orchestrator: { name: "infra", root: path.join(base, "infra"), pid: 1 },
     getConfig: () => cfg,
+    getObserve: () => "wake",
     host,
   });
   open.push(created);
@@ -105,6 +108,7 @@ beforeEach(async () => {
   seen = [];
   reports = [];
   offline = [];
+  woken = [];
   hub = newHub();
   expect(await hub.start()).toBe("listening");
 });
@@ -292,9 +296,11 @@ test("a peer that floods without a newline is dropped", async () => {
     fleet: "f",
     orchestrator: { name: "infra", root: base, pid: 1 },
     getConfig: () => cfg,
+    getObserve: () => "wake",
     host: {
       deliver: () => {},
       onReport: () => {},
+      onQueued: () => {},
       onActivity: () => {},
       onRosterChanged: () => {},
       onOffline: () => {},
@@ -310,4 +316,14 @@ test("a peer that floods without a newline is dropped", async () => {
   socket.write("x".repeat(1_100_000));
   await closed;
   expect(String(errors[0])).toContain("frame too large");
+});
+
+test("a message wakes the sleeping worker it is for, but news for everyone does not", async () => {
+  const web = await online("web");
+  await web.client.send({ kind: "ask", to: ["api"], body: "ready?" });
+  expect(woken).toEqual(["api"]);
+  hub.sendFromOrchestrator({ kind: "tell", to: ["all"], body: "freeze" });
+  expect(woken).toEqual(["api"]);
+  const api = await online("api");
+  await until(() => api.got("deliver").length === 2);
 });

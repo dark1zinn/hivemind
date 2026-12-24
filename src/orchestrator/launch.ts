@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { TerminalLaunchRequest } from "@oh-my-pi/pi-coding-agent/subprocess/terminal-launch";
-import type { Member, Placement } from "../config.ts";
+import type { Member } from "../config.ts";
+import type { Placement } from "../preferences.ts";
 
 type Multiplexer = "herdr" | "tmux" | "zellij" | "cmux" | "orca";
 

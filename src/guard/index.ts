@@ -30,14 +30,8 @@ const possessive = (owner: string) =>
   owner === LINK_DIR_OWNER ? owner : `${owner}'s repository`;
 
 function guardFleetMessage(target: string, policy: Policy): Block | undefined {
-  const id = /^agent:\/\/([^/?#]+)/.exec(target)?.[1];
-  if (id === undefined) return undefined;
-  if (
-    !policy.fleetAgentIds.has(id) &&
-    !(/^\d+$/.test(id) && policy.fleetPids.has(Number(id)))
-  ) {
-    return undefined;
-  }
+  const pid = /^agent:\/\/(\d+)(?![^/?#])/.exec(target)?.[1];
+  if (pid === undefined || !policy.fleetPids.has(Number(pid))) return undefined;
   const extras =
     policy.role === "orchestrator"
       ? "/hive_send/hive_delegate"
