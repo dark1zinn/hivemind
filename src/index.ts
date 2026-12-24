@@ -1,8 +1,5 @@
-import type {
-  ContextEvent,
-  ExtensionAPI,
-  ExtensionContext,
-} from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { withBrief } from "./brief.ts";
 import { registerFleetCommand } from "./command.ts";
 import { guardToolCall } from "./guard/index.ts";
 import { registerOrchestratorTools } from "./orchestrator/tools.ts";
@@ -62,17 +59,7 @@ export default function hivemind(pi: ExtensionAPI): void {
 
   pi.on("context", ({ messages }, ctx) => {
     const content = briefFor(ctx);
-    if (!content) return undefined;
-    const brief: ContextEvent["messages"][number] = {
-      role: "custom",
-      customType: "hivemind:context",
-      content,
-      display: false,
-      attribution: "agent",
-      // Constant, so that the prompt prefix stays cacheable.
-      timestamp: 0,
-    };
-    return { messages: [brief, ...messages] };
+    return content ? { messages: withBrief(messages, content) } : undefined;
   });
 
   pi.on("before_agent_start", async ({ reason }, ctx) => {
